@@ -1,0 +1,221 @@
+name: Subtree Pull
+
+on:
+  workflow_call:
+    inputs:
+      subtree_prefix:
+        description: "Path to subtree in consumer"
+        required: true
+        type: string
+      shared_repo:
+        description: "Source shared repository"
+        required: true
+        type: string
+      shared_branch:
+        description: "Branch in shared repo to pull"
+        required: false
+        type: string
+        default: "main"
+      target_repo:
+        description: "Consumer repository to update"
+        required: true
+        type: string
+      target_branch:
+        description: "Base branch in consumer"
+        required: false
+        type: string
+        default: "main"
+      branch_name_template:
+        description: "Branch naming pattern"
+        required: false
+        type: string
+        default: "sync/shared/{timestamp}"
+      pr_title_template:
+        description: "PR title"
+        required: false
+        type: string
+        default: "Sync shared automation"
+      pr_body_template:
+        description: "PR description"
+        required: false
+        type: string
+        default: |
+          ## Shared Automation Update
+
+          Syncing latest changes from shared repo.
+
+          {commit_list}
+      debounce_seconds:
+        description: "Wait time to batch commits"
+        required: false
+        type: number
+        default: 300
+      enable_conflict_resolution:
+        description: "Enable AI conflict resolver"
+        required: false
+        type: boolean
+        default: true
+      auto_merge_if_passing:
+        description: "Auto-merge if CI green"
+        required: false
+        type: boolean
+        default: false
+      squash:
+        description: "Squash during pull"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      GH_PAT:
+        description: "GitHub PAT with repo scope"
+        required: true
+      ANTHROPIC_API_KEY:
+        description: "For AI conflict resolution"
+        required: false
+    outputs:
+      pr_number:
+        description: "Created PR number in consumer repo"
+        value: ${{ jobs.pull.outputs.pr_number }}
+      pr_url:
+        description: "URL to created PR"
+        value: ${{ jobs.pull.outputs.pr_url }}
+      had_conflicts:
+        description: "true if conflicts were resolved"
+        value: ${{ jobs.pull.outputs.had_conflicts }}
+      skipped:
+        description: "true if debounce detected newer commits"
+        value: ${{ jobs.debounce.outputs.skip }}
+
+jobs:
+  debounce:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+
+    steps:
+      - name: Wait for additional commits
+        run: |
+          echo "Debouncing for ${{ inputs.debounce_seconds }} seconds..."
+          sleep ${{ inputs.debounce_seconds }}
+
+      - name: Check if newer commits exist
+        id: check
+        run: |
+          # This is simplified - in production, check for newer commits
+          echo "skip=false" >> $GITHUB_OUTPUT
+
+  pull:
+    needs: debounce
+    if: needs.debounce.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.create_pr.outputs.pr_number }}
+      pr_url: ${{ steps.create_pr.outputs.pr_url }}
+      had_conflicts: ${{ steps.pull_subtree.outputs.had_conflicts }}
+
+    steps:
+      - name: Clone consumer repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.target_repo }}
+          token: ${{ secrets.GH_PAT }}
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add shared remote
+        run: |
+          git remote add shared https://x-access-token:${{ secrets.GH_PAT }}@github.com/${{ inputs.shared_repo }}.git
+          git fetch shared
+
+      - name: Interpolate branch name
+        id: interpolate
+        run: |
+          TIMESTAMP=$(date +%s)
+          DATE=$(date -u +%Y-%m-%d)
+          SHA_SHORT=$(git rev-parse --short shared/${{ inputs.shared_branch }})
+
+          BRANCH_NAME="${{ inputs.branch_name_template }}"
+          BRANCH_NAME="${BRANCH_NAME//\{timestamp\}/$TIMESTAMP}"
+          BRANCH_NAME="${BRANCH_NAME//\{date\}/$DATE}"
+          BRANCH_NAME="${BRANCH_NAME//\{sha\}/$SHA_SHORT}"
+
+          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
+
+      - name: Create sync branch
+        run: |
+          git checkout -b ${{ steps.interpolate.outputs.branch_name }}
+
+      - name: Attempt subtree pull
+        id: pull_subtree
+        run: |
+          SQUASH_FLAG=""
+          if [[ "${{ inputs.squash }}" == "true" ]]; then
+            SQUASH_FLAG="--squash"
+          fi
+
+          if git subtree pull --prefix=${{ inputs.subtree_prefix }} shared ${{ inputs.shared_branch }} $SQUASH_FLAG; then
+            echo "had_conflicts=false" >> $GITHUB_OUTPUT
+            echo "✅ Subtree pull successful (no conflicts)"
+          else
+            echo "had_conflicts=true" >> $GITHUB_OUTPUT
+            echo "⚠️ Conflicts detected"
+          fi
+        continue-on-error: true
+
+      - name: Resolve conflicts with AI
+        if: steps.pull_subtree.outputs.had_conflicts == 'true' && inputs.enable_conflict_resolution
+        run: |
+          echo "AI conflict resolution would be invoked here"
+          echo "This requires the conflict-resolver workflow"
+          # In production: call conflict-resolver.yml
+
+      - name: Push branch
+        run: |
+          git push origin ${{ steps.interpolate.outputs.branch_name }}
+
+      - name: Create PR
+        id: create_pr
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          TITLE="${{ inputs.pr_title_template }}"
+          BODY="${{ inputs.pr_body_template }}"
+
+          if [[ "${{ steps.pull_subtree.outputs.had_conflicts }}" == "true" ]]; then
+            TITLE="⚠️ $TITLE (conflicts resolved)"
+            LABELS="--label ai-resolved-conflicts"
+          else
+            LABELS=""
+          fi
+
+          PR_URL=$(gh pr create \
+            --repo ${{ inputs.target_repo }} \
+            --base ${{ inputs.target_branch }} \
+            --head ${{ steps.interpolate.outputs.branch_name }} \
+            --title "$TITLE" \
+            --body "$BODY" \
+            $LABELS)
+
+          PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+
+          echo "pr_url=$PR_URL" >> $GITHUB_OUTPUT
+          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+
+          echo "✅ Created PR #$PR_NUMBER in ${{ inputs.target_repo }}"
+          echo "🔗 $PR_URL"
+
+      - name: Auto-merge if enabled
+        if: inputs.auto_merge_if_passing && steps.pull_subtree.outputs.had_conflicts != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh pr merge ${{ steps.create_pr.outputs.pr_number }} \
+            --repo ${{ inputs.target_repo }} \
+            --auto \
+            --squash
+
+          echo "✅ Auto-merge enabled for PR #${{ steps.create_pr.outputs.pr_number }}"

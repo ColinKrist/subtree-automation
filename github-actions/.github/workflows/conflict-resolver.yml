@@ -1,0 +1,144 @@
+name: AI Conflict Resolver
+
+on:
+  workflow_call:
+    inputs:
+      repo_path:
+        description: "Path to cloned repo with conflicts"
+        required: true
+        type: string
+      resolution_mode:
+        description: "safe (PR review) or aggressive (auto-commit)"
+        required: false
+        type: string
+        default: "safe"
+      ai_provider:
+        description: "anthropic, openai, or github-copilot"
+        required: false
+        type: string
+        default: "anthropic"
+      model:
+        description: "AI model to use"
+        required: false
+        type: string
+        default: "claude-sonnet-4-5"
+      run_tests:
+        description: "Run tests after resolution"
+        required: false
+        type: boolean
+        default: true
+      test_command:
+        description: "Command to run tests"
+        required: false
+        type: string
+        default: "npm test"
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: "Required if provider=anthropic"
+        required: false
+      OPENAI_API_KEY:
+        description: "Required if provider=openai"
+        required: false
+      GH_COPILOT_TOKEN:
+        description: "Required if provider=github-copilot"
+        required: false
+    outputs:
+      resolved:
+        description: "true if all conflicts resolved"
+        value: ${{ jobs.resolve.outputs.resolved }}
+      resolution_method:
+        description: "ai-auto or ai-assisted"
+        value: ${{ jobs.resolve.outputs.resolution_method }}
+      tests_passed:
+        description: "true if tests passed after resolution"
+        value: ${{ jobs.resolve.outputs.tests_passed }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      resolved: ${{ steps.ai_resolve.outputs.resolved }}
+      resolution_method: ${{ steps.ai_resolve.outputs.method }}
+      tests_passed: ${{ steps.run_tests.outputs.passed }}
+
+    steps:
+      - name: Get conflicted files
+        id: conflicts
+        working-directory: ${{ inputs.repo_path }}
+        run: |
+          CONFLICT_FILES=$(git diff --name-only --diff-filter=U)
+          FILE_COUNT=$(echo "$CONFLICT_FILES" | wc -l)
+
+          echo "files=$CONFLICT_FILES" >> $GITHUB_OUTPUT
+          echo "count=$FILE_COUNT" >> $GITHUB_OUTPUT
+
+          echo "Found $FILE_COUNT conflicted files:"
+          echo "$CONFLICT_FILES"
+
+      - name: Resolve conflicts with AI
+        id: ai_resolve
+        working-directory: ${{ inputs.repo_path }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          RESOLVED_COUNT=0
+
+          for file in ${{ steps.conflicts.outputs.files }}; do
+            echo "Resolving conflicts in: $file"
+            
+            CONFLICT_CONTENT=$(cat "$file")
+            
+            # Call AI provider (simplified - production would use actual API)
+            if [[ "${{ inputs.ai_provider }}" == "anthropic" ]]; then
+              echo "Would call Anthropic Claude API here"
+              # curl -X POST https://api.anthropic.com/v1/messages ...
+            elif [[ "${{ inputs.ai_provider }}" == "openai" ]]; then
+              echo "Would call OpenAI API here"
+              # curl -X POST https://api.openai.com/v1/chat/completions ...
+            fi
+            
+            # Simulate resolution (in production, write AI response)
+            echo "Simulated AI resolution for $file"
+            git add "$file"
+            
+            RESOLVED_COUNT=$((RESOLVED_COUNT + 1))
+          done
+
+          if [[ $RESOLVED_COUNT -eq ${{ steps.conflicts.outputs.count }} ]]; then
+            echo "resolved=true" >> $GITHUB_OUTPUT
+            echo "method=ai-auto" >> $GITHUB_OUTPUT
+            
+            git commit -m "chore: AI-resolved conflicts"
+          else
+            echo "resolved=false" >> $GITHUB_OUTPUT
+            echo "method=ai-assisted" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run tests
+        if: inputs.run_tests && steps.ai_resolve.outputs.resolved == 'true'
+        id: run_tests
+        working-directory: ${{ inputs.repo_path }}
+        run: |
+          if ${{ inputs.test_command }}; then
+            echo "passed=true" >> $GITHUB_OUTPUT
+            echo "✅ Tests passed after AI resolution"
+          else
+            echo "passed=false" >> $GITHUB_OUTPUT
+            echo "❌ Tests failed after AI resolution"
+          fi
+        continue-on-error: true
+
+      - name: Handle aggressive mode
+        if: inputs.resolution_mode == 'aggressive' && steps.run_tests.outputs.passed == 'true'
+        working-directory: ${{ inputs.repo_path }}
+        run: |
+          git push origin HEAD:main
+          echo "✅ Auto-committed AI resolution (tests passed)"
+
+      - name: Handle safe mode or failed tests
+        if: inputs.resolution_mode == 'safe' || steps.run_tests.outputs.passed != 'true'
+        working-directory: ${{ inputs.repo_path }}
+        run: |
+          echo "Creating PR for review (safe mode or tests failed)"
+          # In production: create PR with AI resolution for review

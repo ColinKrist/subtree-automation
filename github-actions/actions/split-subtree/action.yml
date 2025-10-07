@@ -1,0 +1,38 @@
+name: "Split Subtree"
+description: "Perform git subtree split with error handling"
+inputs:
+  prefix:
+    description: "Subtree path to split"
+    required: true
+  branch:
+    description: "Output branch name"
+    required: true
+  squash:
+    description: "Squash commits"
+    required: false
+    default: "true"
+outputs:
+  branch-name:
+    description: "Created branch name"
+    value: ${{ inputs.branch }}
+  commit-sha:
+    description: "Split commit SHA"
+    value: ${{ steps.split.outputs.sha }}
+runs:
+  using: "composite"
+  steps:
+    - name: Split subtree
+      id: split
+      shell: bash
+      run: |
+        SQUASH_FLAG=""
+        if [[ "${{ inputs.squash }}" == "true" ]]; then
+          SQUASH_FLAG="--squash"
+        fi
+
+        git subtree split --prefix=${{ inputs.prefix }} $SQUASH_FLAG -b ${{ inputs.branch }}
+
+        SHA=$(git rev-parse ${{ inputs.branch }})
+        echo "sha=$SHA" >> $GITHUB_OUTPUT
+
+        echo "✅ Split complete: branch ${{ inputs.branch }}"

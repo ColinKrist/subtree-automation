@@ -1,0 +1,34 @@
+name: Auto-Sync to Shared
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/playwright-shared/**"
+
+jobs:
+  sync:
+    uses: org/github-actions/.github/workflows/subtree-push.yml@v1
+    with:
+      subtree_prefix: "tools/playwright-shared"
+      shared_repo: "org/playwright-shared"
+      branch_name_template: "auto-sync/{repo_name}/{timestamp}"
+      pr_title_template: "🔄 Auto-sync from {repo_name}"
+      pr_body_template: |
+        ## Automated Sync from Product Repo
+
+        **Repository**: {repo}
+        **Triggered by**: @{actor}
+        **Commit SHA**: {sha_full}
+
+        ### Commits Included
+        {commit_list}
+
+        ---
+
+        *This PR was automatically created by the subtree sync workflow.*
+        *Review changes and merge to propagate back to all products.*
+      filter_commits: true
+      squash: true
+    secrets:
+      GH_PAT: ${{ secrets.SUBTREE_SYNC_PAT }}

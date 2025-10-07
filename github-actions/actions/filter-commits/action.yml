@@ -1,0 +1,44 @@
+name: "Filter Commits"
+description: "Filter commits that affect a specific subtree path"
+inputs:
+  subtree-prefix:
+    description: "Path to check for changes"
+    required: true
+  ref-before:
+    description: "Starting ref for diff"
+    required: false
+    default: ${{ github.event.before }}
+  ref-after:
+    description: "Ending ref for diff"
+    required: false
+    default: ${{ github.sha }}
+outputs:
+  has-changes:
+    description: "true if subtree affected"
+    value: ${{ steps.filter.outputs.has-changes }}
+  commit-list:
+    description: "Filtered list of commits"
+    value: ${{ steps.filter.outputs.commit-list }}
+runs:
+  using: "composite"
+  steps:
+    - name: Filter commits
+      id: filter
+      shell: bash
+      run: |
+        COMMITS=$(git rev-list ${{ inputs.ref-before }}..${{ inputs.ref-after }})
+        RELEVANT=""
+
+        for commit in $COMMITS; do
+          FILES=$(git diff-tree --no-commit-id --name-only -r $commit)
+          if echo "$FILES" | grep -q "^${{ inputs.subtree-prefix }}/"; then
+            RELEVANT="$RELEVANT $commit"
+          fi
+        done
+
+        if [ -n "$RELEVANT" ]; then
+          echo "has-changes=true" >> $GITHUB_OUTPUT
+          echo "commit-list=$RELEVANT" >> $GITHUB_OUTPUT
+        else
+          echo "has-changes=false" >> $GITHUB_OUTPUT
+        fi

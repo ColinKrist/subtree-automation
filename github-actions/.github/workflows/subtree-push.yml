@@ -1,0 +1,214 @@
+name: Subtree Push
+
+on:
+  workflow_call:
+    inputs:
+      subtree_prefix:
+        description: "Path to subtree in consumer repo"
+        required: true
+        type: string
+      shared_repo:
+        description: "Target shared repository (e.g., org/playwright-shared)"
+        required: true
+        type: string
+      shared_branch:
+        description: "Target branch in shared repo"
+        required: false
+        type: string
+        default: "main"
+      branch_name_template:
+        description: "Branch naming pattern"
+        required: false
+        type: string
+        default: "auto-sync/{repo_name}/{timestamp}"
+      pr_title_template:
+        description: "PR title pattern"
+        required: false
+        type: string
+        default: "Auto-sync from {repo}"
+      pr_body_template:
+        description: "PR description pattern"
+        required: false
+        type: string
+        default: |
+          ## Automated Sync
+
+          **Source**: {repo}
+          **Commits**: {commit_count}
+          **Actor**: @{actor}
+
+          ### Changes
+          {commit_list}
+      filter_commits:
+        description: "Only include commits affecting subtree"
+        required: false
+        type: boolean
+        default: true
+      squash:
+        description: "Squash commits during split"
+        required: false
+        type: boolean
+        default: true
+    secrets:
+      GH_PAT:
+        description: "GitHub Personal Access Token with repo scope"
+        required: true
+    outputs:
+      pr_number:
+        description: "Created PR number in shared repo"
+        value: ${{ jobs.push.outputs.pr_number }}
+      pr_url:
+        description: "URL to created PR"
+        value: ${{ jobs.push.outputs.pr_url }}
+      branch_name:
+        description: "Branch name in shared repo"
+        value: ${{ jobs.push.outputs.branch_name }}
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.create_pr.outputs.pr_number }}
+      pr_url: ${{ steps.create_pr.outputs.pr_url }}
+      branch_name: ${{ steps.interpolate.outputs.branch_name }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_PAT }}
+
+      - name: Check if subtree path changed
+        if: inputs.filter_commits
+        id: filter
+        run: |
+          CHANGED_FILES=$(git diff --name-only ${{ github.event.before }} ${{ github.sha }})
+
+          if echo "$CHANGED_FILES" | grep -q "^${{ inputs.subtree_prefix }}/"; then
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            
+            # Get list of commits affecting subtree
+            COMMITS=$(git log --format=%H ${{ github.event.before }}..${{ github.sha }} -- ${{ inputs.subtree_prefix }})
+            COMMIT_COUNT=$(echo "$COMMITS" | wc -l)
+            COMMIT_LIST=$(git log --format="- %s" ${{ github.event.before }}..${{ github.sha }} -- ${{ inputs.subtree_prefix }})
+            
+            echo "commit_count=$COMMIT_COUNT" >> $GITHUB_OUTPUT
+            echo "commit_list<<EOF" >> $GITHUB_OUTPUT
+            echo "$COMMIT_LIST" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+          else
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "No changes in subtree path, skipping..."
+          fi
+
+      - name: Skip if no changes
+        if: inputs.filter_commits && steps.filter.outputs.has_changes != 'true'
+        run: |
+          echo "No relevant changes detected in ${{ inputs.subtree_prefix }}"
+          echo "Skipping subtree push operation"
+          exit 0
+
+      - name: Interpolate templates
+        id: interpolate
+        run: |
+          REPO="${{ github.repository }}"
+          REPO_NAME="${{ github.event.repository.name }}"
+          ORG="${{ github.repository_owner }}"
+          SHA_SHORT=$(git rev-parse --short HEAD)
+          SHA_FULL=$(git rev-parse HEAD)
+          TIMESTAMP=$(date +%s)
+          DATE=$(date -u +%Y-%m-%d)
+          DATETIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          TIME=$(date -u +%H:%M:%S)
+          ACTOR="${{ github.actor }}"
+          COMMIT_COUNT="${{ steps.filter.outputs.commit_count }}"
+          COMMIT_LIST="${{ steps.filter.outputs.commit_list }}"
+
+          # Interpolate branch name
+          BRANCH_NAME="${{ inputs.branch_name_template }}"
+          BRANCH_NAME="${BRANCH_NAME//\{repo\}/$REPO}"
+          BRANCH_NAME="${BRANCH_NAME//\{repo_name\}/$REPO_NAME}"
+          BRANCH_NAME="${BRANCH_NAME//\{org\}/$ORG}"
+          BRANCH_NAME="${BRANCH_NAME//\{sha\}/$SHA_SHORT}"
+          BRANCH_NAME="${BRANCH_NAME//\{sha_full\}/$SHA_FULL}"
+          BRANCH_NAME="${BRANCH_NAME//\{timestamp\}/$TIMESTAMP}"
+          BRANCH_NAME="${BRANCH_NAME//\{date\}/$DATE}"
+          BRANCH_NAME="${BRANCH_NAME//\{datetime\}/$DATETIME}"
+          BRANCH_NAME="${BRANCH_NAME//\{time\}/$TIME}"
+          BRANCH_NAME="${BRANCH_NAME//\{actor\}/$ACTOR}"
+
+          # Interpolate PR title
+          PR_TITLE="${{ inputs.pr_title_template }}"
+          PR_TITLE="${PR_TITLE//\{repo\}/$REPO}"
+          PR_TITLE="${PR_TITLE//\{repo_name\}/$REPO_NAME}"
+          PR_TITLE="${PR_TITLE//\{org\}/$ORG}"
+          PR_TITLE="${PR_TITLE//\{sha\}/$SHA_SHORT}"
+          PR_TITLE="${PR_TITLE//\{sha_full\}/$SHA_FULL}"
+          PR_TITLE="${PR_TITLE//\{timestamp\}/$TIMESTAMP}"
+          PR_TITLE="${PR_TITLE//\{date\}/$DATE}"
+          PR_TITLE="${PR_TITLE//\{actor\}/$ACTOR}"
+          PR_TITLE="${PR_TITLE//\{commit_count\}/$COMMIT_COUNT}"
+
+          # Interpolate PR body
+          PR_BODY="${{ inputs.pr_body_template }}"
+          PR_BODY="${PR_BODY//\{repo\}/$REPO}"
+          PR_BODY="${PR_BODY//\{repo_name\}/$REPO_NAME}"
+          PR_BODY="${PR_BODY//\{org\}/$ORG}"
+          PR_BODY="${PR_BODY//\{sha\}/$SHA_SHORT}"
+          PR_BODY="${PR_BODY//\{sha_full\}/$SHA_FULL}"
+          PR_BODY="${PR_BODY//\{timestamp\}/$TIMESTAMP}"
+          PR_BODY="${PR_BODY//\{date\}/$DATE}"
+          PR_BODY="${PR_BODY//\{actor\}/$ACTOR}"
+          PR_BODY="${PR_BODY//\{commit_count\}/$COMMIT_COUNT}"
+          PR_BODY="${PR_BODY//\{commit_list\}/$COMMIT_LIST}"
+
+          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
+          echo "pr_title=$PR_TITLE" >> $GITHUB_OUTPUT
+          echo "pr_body<<EOF" >> $GITHUB_OUTPUT
+          echo "$PR_BODY" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Add shared remote
+        run: |
+          git remote add shared https://x-access-token:${{ secrets.GH_PAT }}@github.com/${{ inputs.shared_repo }}.git
+          git fetch shared
+
+      - name: Split subtree
+        run: |
+          SQUASH_FLAG=""
+          if [[ "${{ inputs.squash }}" == "true" ]]; then
+            SQUASH_FLAG="--squash"
+          fi
+
+          git subtree split --prefix=${{ inputs.subtree_prefix }} $SQUASH_FLAG -b temp-split
+
+      - name: Push to shared repo
+        run: |
+          git push shared temp-split:refs/heads/${{ steps.interpolate.outputs.branch_name }}
+          git branch -D temp-split
+
+      - name: Create PR in shared repo
+        id: create_pr
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          PR_URL=$(gh pr create \
+            --repo ${{ inputs.shared_repo }} \
+            --base ${{ inputs.shared_branch }} \
+            --head ${{ steps.interpolate.outputs.branch_name }} \
+            --title "${{ steps.interpolate.outputs.pr_title }}" \
+            --body "${{ steps.interpolate.outputs.pr_body }}")
+
+          PR_NUMBER=$(echo "$PR_URL" | grep -oP '\d+$')
+
+          echo "pr_url=$PR_URL" >> $GITHUB_OUTPUT
+          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+
+          echo "✅ Created PR #$PR_NUMBER in ${{ inputs.shared_repo }}"
+          echo "🔗 $PR_URL"

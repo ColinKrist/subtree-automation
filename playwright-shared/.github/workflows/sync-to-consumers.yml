@@ -1,0 +1,44 @@
+name: Sync to Consumer Products
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  load-consumers:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.load.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Load consumers.json
+        id: load
+        run: |
+          CONSUMERS=$(cat .github/consumers.json | jq -c '.consumers')
+          echo "matrix=$CONSUMERS" >> $GITHUB_OUTPUT
+  
+  sync:
+    needs: load-consumers
+    strategy:
+      matrix:
+        consumer: ${{ fromJson(needs.load-consumers.outputs.matrix) }}
+      fail-fast: false
+    
+    uses: org/github-actions/.github/workflows/subtree-pull.yml@v1
+    with:
+      subtree_prefix: ${{ matrix.consumer.subtree_path }}
+      shared_repo: ${{ github.repository }}
+      target_repo: ${{ matrix.consumer.repo }}
+      target_branch: ${{ matrix.consumer.target_branch || 'main' }}
+      branch_name_template: ${{ matrix.consumer.branch_name_template || 'sync/shared/{timestamp}' }}
+      pr_title_template: ${{ matrix.consumer.pr_title_template || 'chore: sync shared automation' }}
+      pr_body_template: ${{ matrix.consumer.pr_body_template || 'Automated sync from playwright-shared' }}
+      debounce_seconds: ${{ matrix.consumer.debounce_seconds || 300 }}
+      enable_conflict_resolution: ${{ matrix.consumer.conflict_resolution.enabled || true }}
+      auto_merge_if_passing: ${{ matrix.consumer.auto_merge || false }}
+      squash: true
+    secrets:
+      GH_PAT: ${{ secrets.SUBTREE_SYNC_PAT }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+

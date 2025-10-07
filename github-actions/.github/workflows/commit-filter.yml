@@ -1,0 +1,91 @@
+name: Commit Filter
+
+on:
+  workflow_call:
+    inputs:
+      subtree_prefix:
+        description: "Path to monitor"
+        required: true
+        type: string
+      ref_before:
+        description: "SHA before push"
+        required: false
+        type: string
+        default: ${{ github.event.before }}
+      ref_after:
+        description: "SHA after push"
+        required: false
+        type: string
+        default: ${{ github.sha }}
+    outputs:
+      has_changes:
+        description: "true if subtree affected"
+        value: ${{ jobs.filter.outputs.has_changes }}
+      relevant_commits:
+        description: "Space-separated list of SHAs"
+        value: ${{ jobs.filter.outputs.relevant_commits }}
+      commit_count:
+        description: "Number of relevant commits"
+        value: ${{ jobs.filter.outputs.commit_count }}
+      changed_files:
+        description: "List of files changed in subtree"
+        value: ${{ jobs.filter.outputs.changed_files }}
+
+jobs:
+  filter:
+    runs-on: ubuntu-latest
+    outputs:
+      has_changes: ${{ steps.analyze.outputs.has_changes }}
+      relevant_commits: ${{ steps.analyze.outputs.relevant_commits }}
+      commit_count: ${{ steps.analyze.outputs.commit_count }}
+      changed_files: ${{ steps.analyze.outputs.changed_files }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Analyze commits
+        id: analyze
+        run: |
+          echo "Analyzing commits from ${{ inputs.ref_before }} to ${{ inputs.ref_after }}"
+          echo "Filtering for path: ${{ inputs.subtree_prefix }}"
+
+          # Get all commits in push
+          ALL_COMMITS=$(git rev-list ${{ inputs.ref_before }}..${{ inputs.ref_after }})
+
+          # Filter commits that touch subtree path
+          RELEVANT_COMMITS=""
+          COMMIT_COUNT=0
+
+          for commit in $ALL_COMMITS; do
+            FILES=$(git diff-tree --no-commit-id --name-only -r $commit)
+            
+            if echo "$FILES" | grep -q "^${{ inputs.subtree_prefix }}/"; then
+              RELEVANT_COMMITS="$RELEVANT_COMMITS $commit"
+              COMMIT_COUNT=$((COMMIT_COUNT + 1))
+            fi
+          done
+
+          if [ $COMMIT_COUNT -gt 0 ]; then
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "relevant_commits=$RELEVANT_COMMITS" >> $GITHUB_OUTPUT
+            echo "commit_count=$COMMIT_COUNT" >> $GITHUB_OUTPUT
+            
+            # Get list of changed files
+            CHANGED_FILES=$(git diff --name-only ${{ inputs.ref_before }} ${{ inputs.ref_after }} -- ${{ inputs.subtree_prefix }})
+            echo "changed_files<<EOF" >> $GITHUB_OUTPUT
+            echo "$CHANGED_FILES" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+            
+            echo "✅ Found $COMMIT_COUNT relevant commits"
+            echo "Commits: $RELEVANT_COMMITS"
+          else
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "relevant_commits=" >> $GITHUB_OUTPUT
+            echo "commit_count=0" >> $GITHUB_OUTPUT
+            echo "changed_files=" >> $GITHUB_OUTPUT
+            
+            echo "ℹ️ No commits affecting ${{ inputs.subtree_prefix }}"
+          fi

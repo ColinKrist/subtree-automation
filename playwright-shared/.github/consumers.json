@@ -1,0 +1,47 @@
+{
+    "consumers": [
+        {
+            "repo": "org/product-repo-1",
+            "subtree_path": "tools/playwright-shared",
+            "target_branch": "main",
+            "branch_name_template": "sync/shared/{date}",
+            "pr_title_template": "chore: update shared playwright automation",
+            "pr_body_template": "## Shared Automation Update\n\nSyncing latest changes from `playwright-shared`.\n\n{commit_list}",
+            "debounce_seconds": 300,
+            "auto_merge": false,
+            "conflict_resolution": {
+                "enabled": true,
+                "mode": "safe",
+                "ai_provider": "anthropic",
+                "model": "claude-sonnet-4-5",
+                "run_tests": true,
+                "test_command": "npm run test:e2e"
+            },
+            "labels": [
+                "automated",
+                "playwright-shared"
+            ],
+            "reviewers": [
+                "team-qa"
+            ]
+        },
+        {
+            "repo": "org/product-repo-2",
+            "subtree_path": "tools/playwright-shared",
+            "target_branch": "develop",
+            "branch_name_template": "automated/playwright/{timestamp}",
+            "pr_title_template": "🔄 Playwright automation sync",
+            "debounce_seconds": 600,
+            "auto_merge": true,
+            "conflict_resolution": {
+                "enabled": true,
+                "mode": "aggressive",
+                "ai_provider": "anthropic",
+                "model": "claude-sonnet-4-5",
+                "run_tests": true,
+                "test_command": "npm run test:e2e:fast",
+                "auto_commit_on_pass": true
+            }
+        }
+    ]
+}
